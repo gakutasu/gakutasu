@@ -1,9 +1,12 @@
 // Robot, cats and localization. Runs in the browser and in Node.
-// Units are cells of the contribution graph: x is the week, y the weekday.
-export const ROWS = 7, BEAMS = 128, RAYS = BEAMS / 4, RANGE = 10, PARTICLES = 400;
+import { ROWS, cell, center, inside, solid } from "./grid.js";
+import { mppi, navfn, route, rpp, smac } from "./planners.js";
+
+export { ROWS, center };
+export const BEAMS = 128, RAYS = BEAMS / 4, RANGE = 10, PARTICLES = 400;
 // Mean squared residual above which the best particle is not believed
 const BAD = 1.6;
-const SPEED = 2.6, RADIUS = 0.3;
+const SPEED = 2.6, SPIN = 9, RADIUS = 0.3;
 
 export function random(seed) {
   let s = seed >>> 0;
@@ -46,16 +49,6 @@ export function makeMap(weeks) {
   return { cols, level, goal, free, start: open, busy: busy / (cols * 5), weekend, dates, date: dates[goal] };
 }
 
-const cell = (x, y) => Math.floor(x) * ROWS + Math.floor(y);
-const inside = (map, cx, cy) => cx >= 0 && cy >= 0 && cx < map.cols && cy < ROWS;
-export const center = (i) => ({ x: Math.floor(i / ROWS) + 0.5, y: (i % ROWS) + 0.5 });
-
-function solid(map, cx, cy) {
-  if (!inside(map, cx, cy)) return true;
-  const i = cx * ROWS + cy;
-  return i !== map.goal && map.level[i] !== 0;
-}
-
 /** Distance to the first occupied cell, by grid traversal (DDA). */
 export function raycast(map, x, y, angle) {
   const dx = Math.cos(angle), dy = Math.sin(angle);
@@ -71,7 +64,7 @@ export function raycast(map, x, y, angle) {
 }
 
 /** A*. Working days can be crossed, but only when there is no better way. */
-export function plan(map, from, cats) {
+export function plan(map, from, cats, trace) {
   const n = map.level.length, cost = new Float32Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1);
   const g = center(map.goal), open = new Set([from]), busy = new Set(cats);
   const h = (i) => { const c = center(i); return Math.abs(c.x - g.x) + Math.abs(c.y - g.y); };
@@ -81,6 +74,7 @@ export function plan(map, from, cats) {
     for (const i of open) if (cost[i] + h(i) < f) { f = cost[i] + h(i); best = i; }
     if (best === map.goal) break;
     open.delete(best);
+    trace?.push(best);
     const x = Math.floor(best / ROWS), y = best % ROWS;
     for (const [nx, ny] of [[x + 1, y], [x, y + 1], [x, y - 1], [x - 1, y]]) {
       if (!inside(map, nx, ny)) continue;
@@ -105,6 +99,14 @@ export class World {
     this.lost = false;
     this.time = 0;
     this.path = [];
+    // What the user chose, and what the current plan was made with
+    this.planner = this.planned = "astar";
+    this.controller = "dwa";
+    this.route = this.mean = this.carrot = null;
+    // Every place the search looked at, in order, kept only when the planner was just swapped
+    this.trace = null;
+    this.crossing = new Set();
+    this.far = 0;
     this.scan = [];
     this.points = [];
     this.fan = [];
@@ -115,6 +117,10 @@ export class World {
     this.blocker = null;
     this.arrived = false;
     this.toy = null;
+    // With mischief on, a cat may carry the robot off once per run
+    this.mischief = false;
+    this.thief = null;
+    this.rescues = 0;
     this.bad = 0;
     this.nextPlan = this.nextScan = this.nextControl = 0;
     this.particles = Array.from({ length: PARTICLES }, () => ({ x: s.x + this.gauss() * 0.2, y: s.y + this.gauss() * 0.2 }));
@@ -131,12 +137,25 @@ export class World {
   step(dt) {
     if (this.arrived) return this.park(dt);
     this.time += dt;
-    for (const c of this.cats) this.moveCat(c, dt);
+    for (const c of this.cats) c === this.thief ? this.carry(c, dt) : this.moveCat(c, dt);
+    if (this.mischief) this.plot(dt);
     if ((this.nextPlan -= dt) < 1e-9) {
       this.nextPlan += 0.2;
       const { x, y } = this.est;
       const from = this.map.level[cell(x, y)] >= 0 ? cell(x, y) : this.map.start;
-      this.path = plan(this.map, from, this.recall());
+      const cats = this.recall(), trace = this.planned === this.planner ? null : [];
+      this.route = null;
+      if (this.planner === "astar") this.path = plan(this.map, from, cats, trace);
+      else {
+        const start = from === cell(x, y) ? this.est : center(from);
+        this.route = route((this.planner === "smac" ? smac : navfn)(this.map, { x: start.x, y: start.y, th: this.robot.th }, cats, trace), this.map);
+        this.path = this.route.cells;
+      }
+      // Busy days that may be driven over
+      this.crossing = this.route?.touched ?? new Set(this.path.slice(0, 5));
+      if (trace) this.trace = { planner: this.planner, steps: trace };
+      this.planned = this.planner;
+      this.far = this.route ? Math.round(this.route.length) : this.path.length - 1;
     }
     if (!this.robot.held) {
       if ((this.nextControl -= dt) < 1e-9) {
@@ -146,6 +165,7 @@ export class World {
       this.drive(dt);
     } else {
       this.fan = this.local = [];
+      this.carrot = this.mean = null;
       this.robot.wait = 0;
       this.blocker = null;
     }
@@ -156,6 +176,14 @@ export class World {
     this.checkGnss(dt);
     const { goal } = this.map;
     this.arrived = !this.robot.held && !this.lost && cell(this.robot.x, this.robot.y) === goal && cell(this.est.x, this.est.y) === goal;
+  }
+
+  /** Swap a planner while driving. */
+  use({ planner = this.planner, controller = this.controller }) {
+    if (planner !== this.planner) this.nextPlan = 0;
+    if (controller !== this.controller) this.nextControl = 0;
+    Object.assign(this, { planner, controller, mean: null });
+    if (!this.path.length) this.planned = planner;
   }
 
   /** Roll from the edge of today to its middle. */
@@ -175,7 +203,8 @@ export class World {
     const { robot: r, memory } = this;
     for (const c of this.cats) {
       const old = memory.get(c.name);
-      if (this.sees(c)) c.state === "sit" ? memory.set(c.name, { x: c.x, y: c.y, until: this.time + 8 }) : memory.delete(c.name);
+      // Bumping into a cat for long is as good as seeing it
+      if (this.sees(c) || (this.blocker === c.name && r.wait > 5)) c.state === "sit" ? memory.set(c.name, { x: c.x, y: c.y, until: this.time + 8 }) : memory.delete(c.name);
       else if (old && (this.time > old.until || (Math.hypot(old.x - r.x, old.y - r.y) < 2 && this.sees(old)))) memory.delete(c.name);
     }
     return [...memory.values()].map((c) => cell(c.x, c.y));
@@ -208,14 +237,15 @@ export class World {
     return Math.exp(-5 * d);
   }
 
-  /** Local planner: a dynamic window over speed and turn rate, scored against the global plan. */
+  /** Local planner: a dynamic window over speed and turn rate, MPPI or pure pursuit, scored against the global plan. */
   control(dt) {
     const { robot: r, est: e, map } = this, turn = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-    this.fan = []; this.local = [];
-    const waited = r.wait;
+    this.fan = []; this.local = []; this.carrot = null;
+    const waited = r.wait, mean = this.mean;
+    this.mean = null;
     r.v = r.w = r.wait = 0;
     this.blocker = null;
-    const face = (a, v) => { const d = turn(a - r.th); r.w = Math.max(-9, Math.min(9, d * 9)); r.v = Math.abs(d) < 0.5 ? v : 0; };
+    const face = (a, v) => { const d = turn(a - r.th); r.w = Math.max(-SPIN, Math.min(SPIN, d * SPIN)); r.v = Math.abs(d) < 0.5 ? v : 0; };
     if (this.lost) {
       // Wander toward open space: a new viewpoint tells similar places apart
       if ((r.turn = (r.turn ?? 0) - dt) <= 0) {
@@ -226,31 +256,36 @@ export class World {
       return face(r.heading, SPEED * 0.7);
     }
     if (this.path.length < 2) return face(Math.atan2(center(this.path[0]).y - e.y, center(this.path[0]).x - e.x), Math.hypot(center(this.path[0]).y - e.y, center(this.path[0]).x - e.x) > 0.2 ? 0.8 : 0);
-    const pts = this.path.slice(0, 6).map(center), allowed = new Set(this.path.slice(0, 5));
+    const gap = this.route?.step ?? 1, pts = this.route ? this.route.line.slice(0, Math.ceil(5 / gap) + 1) : this.path.slice(0, 6).map(center), allowed = this.crossing;
     /** Progress along the plan and distance from it. */
     const project = (x, y) => {
       let best = { s: 0, d: Infinity, a: 0 };
       for (let i = 0; i + 1 < pts.length; i++) {
         const dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y, along = (x - pts[i].x) * dx + (y - pts[i].y) * dy;
-        const t = Math.max(0, Math.min(1, along)), d = Math.hypot(x - pts[i].x - dx * t, y - pts[i].y - dy * t);
-        if (d < best.d - 1e-6) best = { s: i + t, d, a: Math.atan2(dy, dx) };
+        const t = Math.max(0, Math.min(1, along / (gap * gap))), d = Math.hypot(x - pts[i].x - dx * t, y - pts[i].y - dy * t);
+        if (d < best.d - 1e-6) best = { s: (i + t) * gap, d, a: Math.atan2(dy, dx) };
       }
       return best;
     };
     const at = (q) => {
-      const k = Math.min(pts.length - 2, Math.floor(q)), f = Math.min(1, q - k);
+      const k = Math.min(pts.length - 2, Math.floor(q / gap)), f = Math.min(1, q / gap - k);
       return { x: pts[k].x + (pts[k + 1].x - pts[k].x) * f, y: pts[k].y + (pts[k + 1].y - pts[k].y) * f };
     };
     const s0 = project(e.x, e.y).s + 0.75, aim = at(s0);
     const toward = Math.atan2(aim.y - e.y, aim.x - e.x);
     // Only a cat on the way counts, not one straight ahead of a corner
     const ahead = [0.3, 0.6, 0.9, 1.2].map((q) => at(s0 - 0.75 + q));
-    const cat = this.cats.find((c) => ahead.some((p) => Math.hypot(c.x - p.x, c.y - p.y) < 0.5));
+    // With a wrong estimate the plan may run past a cat that is nowhere near
+    const cat = this.cats.find((c) => Math.hypot(c.x - r.x, c.y - r.y) < 2.5 && ahead.some((p) => Math.hypot(c.x - p.x, c.y - p.y) < 0.5));
     if (cat) {
       this.blocker = cat.name;
       r.wait = waited + dt;
       // Ask again every 2.2 seconds
-      if (Math.floor(r.wait / 2.2) > Math.floor(waited / 2.2)) this.send(cat, 5);
+      if (Math.floor(r.wait / 2.2) > Math.floor(waited / 2.2)) {
+        this.send(cat, 5);
+        // Even a cat with a toy has enough at some point, or it could sit on today for good
+        if (r.wait > 6) cat.fedUp = this.time + 4;
+      }
       return;
     }
     if (Math.abs(turn(toward - r.th)) > 0.9) return face(toward, 0);
@@ -258,6 +293,21 @@ export class World {
       const cx = Math.floor(x + a * RADIUS), cy = Math.floor(y + b * RADIUS);
       return solid(map, cx, cy) && !(inside(map, cx, cy) && allowed.has(cx * ROWS + cy));
     });
+    if (this.controller === "mppi") {
+      const { fan, best } = mppi(this, mean, { dt, vmax: SPEED, wmax: SPIN, project, blocked, allowed, turn });
+      this.fan = fan.filter((_, i) => i % 6 === 0).map((t) => t.line);
+      if (!best) return face(toward, 0.5);
+      this.mean = best.u; this.local = best.line;
+      [r.v, r.w] = best.u[0];
+      return;
+    }
+    if (this.controller === "rpp") {
+      const move = rpp(this, { vmax: SPEED, wmax: SPIN, ahead: (d) => at(s0 - 0.75 + d), blocked, allowed });
+      if (!move) return face(toward, 0.5);
+      this.local = move.line; this.carrot = move.carrot;
+      r.v = move.v; r.w = move.w;
+      return;
+    }
     let best = null;
     for (const v of [0.35, 0.65, 0.85, 1].map((q) => q * SPEED)) for (let i = -5; i <= 5; i++) {
       const w = i * 1.4, line = [{ x: e.x, y: e.y }];
@@ -282,7 +332,7 @@ export class World {
     const r = this.robot;
     r.th += r.w * dt;
     const vx = Math.cos(r.th) * r.v, vy = Math.sin(r.th) * r.v;
-    const crossing = new Set(this.lost ? [] : this.path.slice(0, 5));
+    const crossing = this.lost ? new Set() : this.crossing;
     const under = (x, y) => [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([a, b]) => [Math.floor(x + a * RADIUS), Math.floor(y + b * RADIUS)]);
     // Cells the robot already touches never block it, or it could not leave them
     const touching = new Set(under(r.x, r.y).filter(([cx, cy]) => inside(this.map, cx, cy)).map(([cx, cy]) => cx * ROWS + cy));
@@ -374,8 +424,46 @@ export class World {
     cat.state = "walk";
   }
 
+  /** The kidnapped robot problem, with real kidnappers. */
+  plot(dt) {
+    const { robot: r, map } = this, g = center(map.goal);
+    if (this.time < 4 || r.held || this.lost || Math.hypot(g.x - r.x, g.y - r.y) < 8) return;
+    const busy = (c) => this.toy && Math.hypot(this.toy.x - c.x, this.toy.y - c.y) < c.sight;
+    const cat = this.cats.find((c) => c.state === "sit" && !busy(c) && Math.hypot(c.x - r.x, c.y - r.y) < 1.6);
+    if (!cat || this.rand() > dt * 1.5) return;
+    const spots = map.free.map(center).filter((p) => { const d = Math.hypot(p.x - r.x, p.y - r.y); return d > 9 && d < 18 && Math.hypot(g.x - p.x, g.y - p.y) > 6; });
+    if (!spots.length) return;
+    this.mischief = false;
+    this.thief = cat;
+    cat.goal = spots[Math.floor(this.rand() * spots.length)];
+    cat.state = "walk";
+    r.held = true;
+  }
+
+  carry(cat, dt) {
+    const { robot: r } = this, dx = cat.goal.x - cat.x, dy = cat.goal.y - cat.y, d = Math.hypot(dx, dy), s = 4.5 * dt;
+    if (Math.abs(dx) > 0.05) cat.dir = Math.sign(dx);
+    if (d > s) {
+      cat.x += (dx / d) * s; cat.y += (dy / d) * s;
+      r.x = Math.max(0.5, Math.min(this.map.cols - 0.5, cat.x + 0.6 * cat.dir)); r.y = cat.y;
+      return;
+    }
+    // Bored already
+    Object.assign(r, { x: cat.goal.x, y: cat.goal.y, held: false });
+    this.thief = null;
+    this.send(cat, 6);
+  }
+
+  /** The user takes the robot away from the cat. */
+  rescue() {
+    if (!this.thief) return;
+    this.send(this.thief, 6);
+    this.rescues++;
+    this.thief = null;
+  }
+
   moveCat(cat, dt) {
-    if (this.toy && Math.hypot(this.toy.x - cat.x, this.toy.y - cat.y) < cat.sight) {
+    if (this.toy && !(cat.fedUp > this.time) && Math.hypot(this.toy.x - cat.x, this.toy.y - cat.y) < cat.sight) {
       cat.goal = this.toy;
       cat.state = Math.hypot(this.toy.x - cat.x, this.toy.y - cat.y) > 0.5 ? "walk" : "sit";
       cat.timer = 1.5;

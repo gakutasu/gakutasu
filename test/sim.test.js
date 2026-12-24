@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ROWS, World, center, makeMap, plan, random, raycast, upTo } from "../site/sim.js";
 import { format, watcher } from "../site/log.js";
+import { navfn, route, smac } from "../site/planners.js";
 
 /** A year of made-up days: `busy` is the share of days with contributions, `last` the length of the final week. */
 export function year(busy, last, seed = 7) {
@@ -116,4 +117,109 @@ test("the graph grows an empty today after midnight, also into a new week", () =
   assert.deepEqual([next.length, next[1].contributionDays[0].date, next[1].contributionDays[0].weekday], [2, "2026-12-27", 0]);
   assert.equal(makeMap(next).date, "2026-12-27");
   assert.equal(upTo(weeks, "2027-01-20"), weeks);
+});
+
+for (const planner of ["astar", "navfn", "smac"]) for (const controller of ["dwa", "mppi", "rpp"])
+  test(`the robot arrives with ${planner} and ${controller}`, () => {
+    for (const busy of [0, 0.35, 0.6, 1]) {
+      const w = new World(makeMap(year(busy, 5)), 3);
+      w.use({ planner, controller });
+      while (!w.arrived && w.time < 90) w.step(1 / 60);
+      assert.ok(w.arrived, `${busy * 100}% busy`);
+    }
+  });
+
+test("planners can be swapped while driving, and the log says so", () => {
+  const w = new World(makeMap(year(0.35, 5)), 4), news = watcher(w), log = [], planners = ["navfn", "smac", "astar"], controllers = ["mppi", "rpp", "dwa"], searched = new Set();
+  for (let i = 0; !w.arrived && w.time < 90; i++) {
+    if (i % 120 === 119) w.use({ planner: planners[Math.floor(i / 120) % 3], controller: controllers[Math.floor(i / 120) % 3] });
+    w.step(1 / 60); log.push(...news());
+    if (w.trace?.steps.length) searched.add(w.trace.planner);
+  }
+  assert.ok(w.arrived);
+  assert.deepEqual([...searched].sort(), ["astar", "navfn", "smac"]);
+  for (const key of ["planner", "controller"]) assert.ok(log.filter((e) => e.key === key).length >= 3, key);
+  for (const e of log) for (const lang of ["en", "ja"]) assert.doesNotMatch(format(lang, e).text, /undefined|NaN/);
+});
+
+test("a route goes around a busy day and stays on the graph", () => {
+  const weeks = year(0, 7);
+  for (let y = 0; y < 6; y++) weeks[10].contributionDays[y].contributionLevel = "FOURTH_QUARTILE";
+  const map = makeMap(weeks);
+  for (const search of [navfn, smac]) {
+    const { line, cells, length } = route(search(map, { x: 0.5, y: 0.5, th: 0 }, []), map);
+    assert.ok(cells.includes(10 * ROWS + 6) && cells.at(-1) === map.goal && length < 60);
+    assert.ok(line.every((p) => p.x > 0 && p.x < map.cols && p.y > 0 && p.y < ROWS));
+  }
+});
+
+test("a cat that is kept in the way by the pointer is passed in the end", () => {
+  const w = new World(makeMap(year(1, 5)), 1);
+  while (!w.arrived && w.time < 60) { w.toy = { x: 14.5, y: 0.5 }; w.step(1 / 60); }
+  assert.ok(w.arrived);
+});
+
+test("smooth plans never leave the graph next to a short last week", () => {
+  for (const planner of ["navfn", "smac"]) for (const seed of [2, 3]) {
+    const map = makeMap(year(0.8, 1)), w = new World(map, seed);
+    w.use({ planner });
+    while (!w.arrived && w.time < 90) { w.step(1 / 60); assert.ok(map.level[Math.floor(w.robot.x) * ROWS + Math.floor(w.robot.y)] >= 0); }
+    assert.ok(w.arrived);
+  }
+});
+
+test("Smac finds its own way on an empty graph", () => {
+  const map = makeMap(year(0, 7)), from = { x: 0.4, y: 0.6, th: 1 }, steps = [];
+  assert.notDeepEqual(smac(map, from, [], steps), navfn(map, from, []));
+  assert.ok(steps.length < 5000);
+});
+
+test("starting over with another planner is not logged as a swap", () => {
+  const w = new World(makeMap(year(0.35, 5)), 1);
+  w.use({ planner: "smac", controller: "mppi" });
+  const news = watcher(w), log = [...news()];
+  for (let i = 0; i < 30; i++) { w.step(1 / 60); log.push(...news()); }
+  assert.equal(log[0].key, "ready");
+  assert.ok(!log.some((e) => e.key === "planner" || e.key === "controller"));
+});
+
+test("a robot carried off by a cat finds its way back, and the log tells the story", () => {
+  let taken = 0;
+  for (let seed = 1; seed <= 8; seed++) {
+    const w = new World(makeMap(year(0.35, 5)), seed), news = watcher(w), keys = [];
+    w.mischief = true;
+    while (!w.arrived && w.time < 120) {
+      w.step(1 / 60);
+      for (const e of news()) { keys.push(e.key); for (const lang of ["en", "ja"]) assert.doesNotMatch(format(lang, e).text, /undefined|NaN/); }
+    }
+    assert.ok(w.arrived, `seed ${seed}`);
+    if (!keys.includes("taken")) continue;
+    taken++;
+    assert.ok(keys.indexOf("bored") > keys.indexOf("taken") && !keys.includes("held") && !keys.includes("down"));
+  }
+  assert.ok(taken > 0);
+});
+
+test("the user can take the robot back from a cat", () => {
+  const w = new World(makeMap(year(0.35, 5)), 1);
+  w.mischief = true;
+  for (let i = 0; !w.thief && i < 20000; i++) { if (w.arrived) break; w.step(1 / 60); if (w.time > 4 && !w.robot.held && !w.lost) Object.assign(w.cats[0], { x: w.robot.x, y: w.robot.y, state: "sit", timer: 1 }); }
+  assert.ok(w.thief && w.robot.held);
+  const news = watcher(w);
+  news();
+  w.step(1 / 60);
+  w.rescue();
+  assert.ok(!w.thief && w.robot.held);
+  w.robot.held = false;
+  assert.deepEqual(news().map((e) => e.key).filter((k) => ["saved", "bored", "held", "down"].includes(k)), ["saved", "down"]);
+  while (!w.arrived && w.time < 120) w.step(1 / 60);
+  assert.ok(w.arrived);
+});
+
+test("a cat cannot sit on today for good, even with the pointer there", () => {
+  for (const seed of [1, 2, 5]) {
+    const w = new World(makeMap(year(0.35, 5)), seed), g = center(w.map.goal);
+    while (!w.arrived && w.time < 120) { if (Math.hypot(w.robot.x - g.x, w.robot.y - g.y) < 14) w.toy = g; w.step(1 / 60); }
+    assert.ok(w.arrived, `seed ${seed}`);
+  }
 });

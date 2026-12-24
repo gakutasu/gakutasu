@@ -42,17 +42,18 @@ export const TEXT = {
   en: {
     weekend: (i) => ["Taking the weekend. Weekdays are full.", "Hardly any commits on weekends, I see. Very convenient.", "Someone rests on weekends. I drive on them."][i],
     overtime: "Someone worked this weekend. Unusual. Excuse me.", edge: "Taking the weekend.", gnss: "Asked a satellite. Found myself.", drive: "Cutting through a quiet weekday.", cross: "Crossing a busy day. Excuse me.",
-    blocked: (c) => `${c} is in the way. Waiting politely.`, lost: "Where am I?", wrong: "Very confident. Also wrong.", held: "Please put me down.", arrived: "Made it to today.",
+    blocked: (c) => `${c} is in the way. Waiting politely.`, lost: "Where am I?", wrong: "Very confident. Also wrong.", held: "Please put me down.", taken: (c) => `${c} is taking me somewhere. Help.`, arrived: "Made it to today.",
   },
   ja: {
     weekend: (i) => ["平日は埋まっているので、週末を通ります。", "週末は休むんですね。おかげで走りやすいです。", "土日はしっかり休む派のようです。助かります。"][i],
     overtime: "この週末は働いていたんですね。珍しい。失礼します。", edge: "週末を通ります。", gnss: "衛星に聞いて、居場所が分かりました。", drive: "空いている平日を通ります。", cross: "忙しい日を横切ります。失礼します。",
-    blocked: (c) => `${{ Vega: "ベガ", Popo: "ポポ" }[c]}が通してくれません。待ちます。`, lost: "ここはどこ？", wrong: "自信満々ですが、違う場所です。", held: "おろしてください。", arrived: "今日に着きました。",
+    blocked: (c) => `${{ Vega: "ベガ", Popo: "ポポ" }[c]}が通してくれません。待ちます。`, lost: "ここはどこ？", wrong: "自信満々ですが、違う場所です。", held: "おろしてください。", taken: (c) => `${{ Vega: "ベガ", Popo: "ポポ" }[c]}にさらわれています。助けてください。`, arrived: "今日に着きました。",
   },
 };
 export function status(w) {
   const r = w.robot, i = Math.floor(r.x) * 7 + Math.floor(r.y);
   if (w.arrived) return ["arrived"];
+  if (w.thief) return ["taken", w.thief.name];
   if (r.held) return ["held"];
   if (w.lost) return ["lost"];
   if (Math.hypot(w.est.x - r.x, w.est.y - r.y) > 1.5) return ["wrong"];
