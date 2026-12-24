@@ -1,0 +1,64 @@
+name: Pages
+on:
+  schedule:
+    - cron: "3 15,21,3,9 * * *" # 00:03 JST, when the date changes, then every six hours
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions: { }
+concurrency: pages
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test
+      - name: Fetch the contribution graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Without an end, the calendar stops at the date in UTC, which is yesterday until 09:00 JST
+        run: |
+          gh api graphql -F login="$GITHUB_REPOSITORY_OWNER" -F to="$(TZ=Asia/Tokyo date +%F)T23:59:59Z" -f query='
+            query($login: String!, $to: DateTime) {
+              user(login: $login) {
+                contributionsCollection(to: $to) {
+                  contributionCalendar {
+                    weeks { contributionDays { date weekday contributionCount contributionLevel } }
+                  }
+                }
+              }
+            }' > site/grass.json
+      - run: node tools/record.mjs site/grass.json site "$(TZ=Asia/Tokyo date +%Y%m%d)"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
+  # GitHub turns off schedules in repositories without activity for 60 days
+  keep-schedule:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow enable pages.yml --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

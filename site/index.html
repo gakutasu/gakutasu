@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Get the robot to today</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--sub:#59636e;--line:#d1d9e0;--ray:#0969da;--panel:#f6f8fa;--warn:#9a6700}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#f0f6fc;--sub:#9198a1;--line:#3d444d;--ray:#58a6ff;--panel:#151b23;--warn:#d29922}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,"Segoe UI","Noto Sans","Noto Sans JP","Noto Sans CJK JP",Helvetica,Arial,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:40px 20px 64px}
+h1{font-size:28px;line-height:1.25;margin:0 0 6px}
+p{margin:0;max-width:62ch}
+.sub{color:var(--sub)}
+#stage{margin:30px 0 10px;position:relative}
+canvas{display:block;width:100%;touch-action:none;cursor:crosshair}
+canvas.grab{cursor:grab}canvas.held{cursor:grabbing}
+.bar{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center;min-height:36px}
+#say{font-weight:600;flex:1 1 320px}
+.key{display:flex;flex-wrap:wrap;gap:2px 20px;margin:0 0 12px;padding:0;list-style:none;font-size:14px;color:var(--sub)}
+.key i{display:inline-block;width:16px;margin-right:7px;vertical-align:middle;border-top:3px solid}
+.key .dots{border-top-style:dotted}
+.num{font-variant-numeric:tabular-nums;color:var(--sub);font-size:14px}
+button,label.tog{font:inherit;font-size:14px;color:var(--fg);background:none;border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer}
+button:hover,label.tog:hover{border-color:var(--sub)}
+:focus-visible{outline:2px solid var(--ray);outline-offset:2px}
+label.tog:has(:disabled){opacity:.5}
+label.tog input{margin:0 7px 0 0;vertical-align:-1px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 22px;margin:40px 0 0;max-width:820px}
+dt{font-weight:600}dd{margin:0;color:var(--sub)}
+@media(max-width:600px){dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:12px}.key{font-size:13px;gap:0 14px}}
+.low{display:flex;flex-wrap:wrap;gap:24px;margin-top:14px;align-items:flex-start}
+.con{flex:1 1 480px;min-width:0;background:var(--panel);border-radius:6px;font:13px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,"Noto Sans Mono CJK JP",monospace}
+.odom{display:flex;flex-wrap:wrap;gap:2px 22px;padding:9px 14px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.odom b{font-weight:400;color:var(--sub);margin-right:7px}
+#log{height:216px;overflow-y:auto;padding:9px 14px;overflow-wrap:anywhere}
+#log .WARN{color:var(--warn)}
+#end{display:none;flex:0 1 360px}
+#end.on{display:block}
+@media(max-width:900px){#end{order:-1;flex-basis:100%}}
+#end img{width:100%;border-radius:6px;display:block;margin-bottom:10px}
+#end strong{display:block;font-size:22px}
+a{color:var(--ray)}
+</style>
+</head>
+<body>
+<main>
+<h1 data-t="title"></h1>
+<p class="sub" data-t="lead"></p>
+<div id="stage"><canvas id="c"></canvas></div>
+<ul class="key" id="key"></ul>
+<div class="bar">
+  <div id="say" role="status"></div>
+  <span class="num" id="time"></span>
+  <label class="tog"><input type="checkbox" id="cost" checked><span data-t="cost"></span></label>
+  <label class="tog"><input type="checkbox" id="view"><span data-t="view"></span></label>
+  <button id="again" data-t="again"></button>
+</div>
+<div class="low">
+<div class="con"><div class="odom" id="odom"></div><div id="log" role="log" aria-live="off" tabindex="0"></div></div>
+<div id="end"><img id="panel" alt=""><p><strong id="made"></strong><span id="score"></span><br><span class="sub" id="note"></span></p></div>
+</div>
+<dl>
+  <dt data-t="d1"></dt><dd data-t="e1"></dd>
+  <dt data-t="d2"></dt><dd data-t="e2"></dd>
+  <dt data-t="d5"></dt><dd data-t="e5"></dd>
+  <dt data-t="d3"></dt><dd data-t="e3"></dd>
+  <dt data-t="d4"></dt><dd data-t="e4"></dd>
+</dl>
+<p style="margin-top:32px"><a href="https://github.com/gakutasu">github.com/gakutasu</a></p>
+</main>
+<script type="module">
+import { format, place, watcher } from "./log.js";
+import { ROWS, World, center, makeMap, upTo } from "./sim.js";
+import { THEME, band, catLayers, monthLabels, say, status, today } from "./look.js";
+
+const T = {
+  en: { title: "Get the robot to today", lead: "This is my GitHub contribution graph. Busy days are obstacles, so the robot mostly takes the weekends. Vega and Popo like to sit exactly where it wants to go. Lure them away with your cursor or finger, or pick the robot up and see if it can work out where it is.",
+    view: "Show only what the robot sees", cost: "Costmap", again: "Start over", time: "Time", unknown: "unknown", odom: ["position", "yaw (IMU)", "speed", "error", "GNSS"], per: "cells/s", cell: "cells", fix: ["standby", "corrected"], score: (t, b) => `${t} s${b ? " (best so far)" : ""}. Here is your prize.`, notes: { robot: "The line in the panel is about the robot.", vega: "Vega, head of obstruction. Took no questions.", popo: "Popo, also responsible. Not sorry." },
+    key: ["Lidar, coloured by distance", "Global plan", "Local plan", "Where it might be"],
+    d1: "Localization", e1: "A particle filter with 400 guesses, matching every fourth of 128 simulated lidar beams to the graph ten times a second. Its heading is taken from the IMU as is. After twelve seconds in the wrong place it gets one GNSS fix.", d2: "Global planner", e2: "A*, five times a second. Crossing a busy day costs 14 times an empty one.", d5: "Local planner", e5: "A simplified dynamic window approach without acceleration limits, twenty times a second. It tries 44 pairs of speed and turn rate, drops the ones that hit something, and picks the one that follows the global plan while staying cheap on the costmap around it.", d3: "Cats", e3: "Not on the map. The robot plans around a cat only once its lidar has seen it, and remembers it for a few seconds.", d4: "Code", e4: "Plain JavaScript and a canvas. The animation on my profile is recorded from the same simulation." },
+  ja: { title: "ロボットを「今日」まで連れていく", lead: "これは僕の GitHub の活動記録です。活動した日は障害物なので、ロボットはだいたい週末を通ります。ベガとポポは、ちょうど通りたい所に座ります。カーソルか指で誘い出してください。ロボットをつまんで別の場所に置くと、自分の居場所を思い出そうとします。",
+    view: "ロボットに見えている物だけ表示", cost: "コストマップ", again: "最初から", time: "時間", unknown: "不明", odom: ["推定位置", "ヨー（IMU）", "速度", "ずれ", "GNSS"], per: "マス/秒", cell: "マス", fix: ["待機", "補正"], score: (t, b) => `${t} 秒${b ? "（自己ベスト）" : ""}。ごほうびをどうぞ。`, notes: { robot: "※ ロボットの話です。", vega: "通せんぼ担当、ベガ。", popo: "通せんぼ担当、ポポ。反省はしていません。" },
+    key: ["LiDAR（色は距離）", "全体の経路（global planner）", "目の前の動き（local planner）", "自分がいそうな場所"],
+    d1: "自己位置推定", e1: "400 個の候補を使うパーティクルフィルタ。模擬 LiDAR 128 本から 4 本おきに選んだ 32 本を、毎秒 10 回、草の地図と照合します。向きは IMU の値をそのまま信じます。12 秒間違え続けたら、GNSS で 1 回だけ答えを教えてもらいます。", d5: "Local planner", e5: "Dynamic Window Approach を簡単にしたもの（加速度の制限なし）を毎秒 20 回。速度と曲がり方の組を 44 通り試し、ぶつかるものを捨て、全体の経路に沿い、周りのコストマップでも安いものを選びます。", d2: "Global planner", e2: "A* を毎秒 5 回。活動した日を横切ると、空いた日の 14 倍の手間として数えます。", d3: "猫", e3: "地図に載っていません。LiDAR で見える所まで来て初めて避け、見えなくなっても数秒は覚えています。", d4: "実装", e4: "素の JavaScript と canvas。プロフィールの動く絵も、同じシミュレーションの記録です。" },
+};
+const lang = new URLSearchParams(location.search).get("lang") ?? (navigator.language.startsWith("ja") ? "ja" : "en"), L = T[lang] ?? T.en, spoken = T[lang] ? lang : "en";
+document.documentElement.lang = spoken;
+document.querySelectorAll("[data-t]").forEach((e) => (e.textContent = L[e.dataset.t]));
+document.title = L.title;
+
+const $ = (id) => document.getElementById(id), canvas = $("c"), g = canvas.getContext("2d");
+const data = await (await fetch("grass.json")).json(), weeks = upTo(data.data.user.contributionsCollection.contributionCalendar.weeks, new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10)), map = makeMap(weeks);
+const months = monthLabels(weeks);
+const dark = matchMedia("(prefers-color-scheme: dark)");
+let finger = null, arrivedAt = 0, world, S = 22, W = 0, cam = 0, trail = [], shown = "", since = 0, ended = false, news = null;
+
+function start() {
+  world = new World(map, crypto.getRandomValues(new Uint32Array(1))[0]);
+  trail = []; ended = false; shown = ""; finger = null; canvas.classList.remove("held");
+  $("end").classList.remove("on");
+  news = watcher(world); $("log").replaceChildren();
+}
+function resize() {
+  W = canvas.clientWidth;
+  S = Math.max(21, W / (map.cols + 0.4));
+  const r = Math.min(devicePixelRatio || 1, 2), H = S * ROWS + 52;
+  canvas.style.height = `${H}px`;
+  canvas.width = W * r; canvas.height = H * r;
+  g.setTransform(r, 0, 0, r, 0, 0);
+}
+const TOP = 40;
+const layers = {};
+function cat(c, t) {
+  const pose = c.state === "sit" ? "sit" : "walk", k = (S / 20) * 0.98;
+  const parts = (layers[c.name + pose + t.bg] ??= catLayers(c.name, pose, t.bg).map((l) => ({ ...l, path: new Path2D(l.d) })));
+  g.save();
+  g.translate(c.x * S - cam, TOP + (c.y + 0.45) * S + (pose === "sit" ? 0 : -Math.abs(Math.sin(world.time * 14)) * 2));
+  g.scale(k * c.dir, k); g.translate(-16, -30);
+  g.lineJoin = "round";
+  for (const l of parts) {
+    g.fillStyle = g.strokeStyle = l.color;
+    if (!l.width) { g.fill(l.path); continue; }
+    g.lineWidth = l.width; g.lineCap = l.butt ? "butt" : "round"; g.setLineDash(l.dash ?? []); g.stroke(l.path);
+  }
+  g.restore();
+}
+function draw() {
+  const t = THEME[dark.matches ? "dark" : "light"], r = world.robot, only = $("view").checked;
+  const span = map.cols * S;
+  cam = span > W ? Math.max(0, Math.min(span - W, r.held ? cam : cam + (r.x * S - W * 0.4 - cam) * 0.1)) : (span - W) / 2;
+  const X = (x) => x * S - cam, Y = (y) => TOP + y * S;
+  g.clearRect(0, 0, W, S * ROWS + 60);
+  g.fillStyle = t.sub; g.font = "13px sans-serif";
+  if (!only) {
+    for (const [x, m] of months) g.fillText(m, X(x) + 2, 14);
+    map.level.forEach((l, i) => {
+      if (l < 0) return;
+      g.fillStyle = t.grass[l];
+      g.beginPath(); g.roundRect(X(Math.floor(i / ROWS)) + S * 0.075, Y(i % ROWS) + S * 0.075, S * 0.85, S * 0.85, S * 0.15); g.fill();
+    });
+  }
+  if ($("cost").checked && !only) costmap(t, X, Y);
+  const goal = center(map.goal);
+  g.strokeStyle = t.ray; g.lineWidth = 2.5;
+  g.beginPath(); g.roundRect(X(goal.x - 0.5), Y(goal.y - 0.5), S, S, 4); g.stroke();
+  if (!world.lost && !r.held && world.path.length > 1) {
+    g.lineWidth = 2.5; g.lineCap = g.lineJoin = "round"; g.beginPath();
+    world.path.map(center).forEach((p, i) => (i ? g.lineTo(X(p.x), Y(p.y)) : g.moveTo(X(world.est.x), Y(world.est.y))));
+    g.stroke();
+  }
+  const hits = world.points.filter((p) => p.hit);
+  g.beginPath(); world.points.forEach((p) => g.lineTo(X(p.x), Y(p.y))); g.closePath();
+  g.globalAlpha = 0.19; g.fillStyle = t.ray; g.fill(); g.globalAlpha = 1;
+  if (!world.lost && !r.held) trail.push(...hits.map((p) => [p.x - r.x + world.est.x, p.y - r.y + world.est.y]));
+  if (trail.length > 24000) trail.splice(0, trail.length - 24000);
+  if (only) { g.globalAlpha = 0.35; g.fillStyle = t.fg; for (const [x, y] of trail) g.fillRect(X(x) - 0.8, Y(y) - 0.8, 1.6, 1.6); g.globalAlpha = 1; }
+  for (const p of hits) { g.fillStyle = t.laser[band(p.d)]; g.fillRect(X(p.x) - 1.8, Y(p.y) - 1.8, 3.6, 3.6); }
+  g.fillStyle = t.ghost; g.globalAlpha = world.lost ? 0.75 : 0.4;
+  for (const p of world.particles) g.fillRect(X(p.x) - 1, Y(p.y) - 1, 2, 2);
+  g.globalAlpha = 1;
+  if (!world.arrived) {
+    g.strokeStyle = t.local; g.lineCap = g.lineJoin = "round";
+    const arc = (pts) => { g.beginPath(); pts.forEach((p) => g.lineTo(X(p.x), Y(p.y))); g.stroke(); };
+    g.lineWidth = 1; g.globalAlpha = 0.6; world.fan.forEach(arc);
+    g.lineWidth = 4.5; g.globalAlpha = 1; arc(world.local);
+  }
+  g.fillStyle = t.fg; g.strokeStyle = t.bg; g.lineWidth = 2;
+  const k = S * (r.held ? 0.52 : 0.4), ry = Y(r.y) - (r.held ? 5 : 0);
+  g.beginPath(); g.roundRect(X(r.x) - k, ry - k, 2 * k, 2 * k, k * 0.55); g.stroke(); g.fill();
+  g.fillStyle = world.lost ? t.ghost : t.ray; g.beginPath(); g.arc(X(r.x), ry, k * 0.42, 0, 7); g.fill();
+  if (!only) for (const c of world.cats) cat(c, t);
+  if (ended) flag(t, X(goal.x), Y(goal.y));
+}
+const FINE = 8, SPAN = 4, tile = new OffscreenCanvas(2 * SPAN * FINE, ROWS * FINE), ink = tile.getContext("2d"), pixels = ink.createImageData(tile.width, tile.height);
+/** The rolling window of costs around the robot. Days themselves stay uncovered. */
+function costmap(t, X, Y) {
+  const x0 = Math.round((world.robot.x - SPAN) * FINE) / FINE;
+  for (let j = 0; j < tile.height; j++) for (let i = 0; i < tile.width; i++) {
+    const x = x0 + (i + 0.5) / FINE, y = (j + 0.5) / FINE, c = world.costAt(x, y), o = (j * tile.width + i) * 4;
+    const day = map.level[Math.floor(x) * ROWS + Math.floor(y)], open = x > 0 && x < map.cols && (day === 0 || world.seen.some((k) => Math.hypot(k.x - x, k.y - y) < 1));
+    pixels.data.set([80 + 175 * c, 70 * (1 - c), 255 - 150 * c, open ? 25 + 175 * c : 0], o);
+  }
+  ink.putImageData(pixels, 0, 0);
+  g.imageSmoothingEnabled = false;
+  g.drawImage(tile, X(x0), Y(0), 2 * SPAN * S, ROWS * S);
+  g.strokeStyle = t.sub; g.lineWidth = 1; g.globalAlpha = 0.6;
+  g.strokeRect(X(x0), Y(0) - 1, 2 * SPAN * S, ROWS * S + 2); g.globalAlpha = 1;
+}
+/** Rings around today and a label, so that arriving is visible before the prize shows up. */
+function flag(t, x, y) {
+  const age = (performance.now() - arrivedAt) / 1000;
+  g.strokeStyle = t.ray; g.lineWidth = 3;
+  for (const wait of [0, 0.5]) {
+    const q = (age - wait) / 1.1;
+    if (q > 0 && q < 1) { g.globalAlpha = 0.9 * (1 - q); g.beginPath(); g.arc(x, y, S * (0.5 + 2.3 * q), 0, 7); g.stroke(); }
+  }
+  g.globalAlpha = Math.min(1, age * 4);
+  g.font = "600 15px sans-serif";
+  const text = today(spoken, map.date), w = g.measureText(text).width + 48, left = x - S * 0.8 - w;
+  g.fillStyle = t.ray; g.strokeStyle = t.bg; g.lineWidth = 2.5;
+  g.beginPath(); g.roundRect(left, y - 15, w, 30, 15); g.fill(); g.stroke();
+  g.lineCap = g.lineJoin = "round"; g.beginPath(); g.moveTo(left + 14, y); g.lineTo(left + 18.5, y + 4.5); g.lineTo(left + 26.5, y - 4.5); g.stroke();
+  g.fillStyle = t.bg; g.fillText(text, left + 34, y + 5.5); g.globalAlpha = 1;
+}
+const at = (e) => { const b = canvas.getBoundingClientRect(); return { x: (e.clientX - b.left + cam) / S, y: (e.clientY - b.top - TOP) / S }; };
+const keep = (p) => ({ x: Math.max(0.5, Math.min(map.cols - 0.5, p.x)), y: Math.max(0.5, Math.min(ROWS - 0.5, p.y)) });
+const near = (p) => Math.hypot(p.x - world.robot.x, p.y - world.robot.y) < 1.1;
+canvas.addEventListener("pointerdown", (e) => {
+  if (finger !== null) return;
+  finger = e.pointerId;
+  canvas.setPointerCapture(finger);
+  if (!world.arrived && near(at(e))) { world.robot.held = world.carried = true; world.toy = null; canvas.classList.add("held"); e.preventDefault(); }
+  else world.toy = keep(at(e));
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (finger !== null && e.pointerId !== finger) return;
+  const p = keep(at(e));
+  if (world.robot.held) Object.assign(world.robot, p); else world.toy = p;
+  canvas.classList.toggle("grab", near(at(e)));
+});
+const drop = (e) => {
+  if (e.pointerId !== finger) return;
+  finger = null;
+  if (e.pointerType !== "mouse") world.toy = null;
+  if (!world.robot.held) return;
+  world.robot.held = false; canvas.classList.remove("held");
+  const r = world.robot, away = (i) => Math.hypot(center(i).x - r.x, center(i).y - r.y);
+  // The first and the last week may be shorter than seven days
+  if (map.level[Math.floor(r.x) * ROWS + Math.floor(r.y)] < 0)
+    Object.assign(r, center([...map.level.keys()].filter((i) => map.level[i] >= 0).reduce((a, b) => (away(b) < away(a) ? b : a))));
+};
+canvas.addEventListener("pointerup", drop);
+canvas.addEventListener("pointercancel", drop);
+canvas.addEventListener("pointerleave", () => { if (finger === null) world.toy = null; });
+$("again").onclick = start;
+$("view").onchange = () => ($("cost").disabled = $("view").checked);
+addEventListener("resize", resize);
+
+const PRIZES = [["img/frieren.webp", "robot"], ["img/vega-1.webp", "vega"], ["img/vega-2.webp", "vega"], ["img/popo-1.webp", "popo"], ["img/popo-2.webp", "popo"]];
+function finish() {
+  ended = true; arrivedAt = performance.now();
+  const t = world.time.toFixed(1);
+  let best = Infinity;
+  try { best = +(localStorage.getItem("best") ?? Infinity); if (!world.carried && +t < best) localStorage.setItem("best", t); } catch {}
+  $("made").textContent = say(spoken, ["arrived"]);
+  $("score").textContent = L.score(t, !world.carried && +t < best);
+  const next = PRIZES.filter(([src]) => !$("panel").src.endsWith(src)), [src, who] = next[Math.floor(Math.random() * next.length)];
+  $("panel").src = src;
+  $("panel").alt = $("note").textContent = L.notes[who];
+  const run = world;
+  setTimeout(() => { if (world === run) { $("end").classList.add("on"); $("end").scrollIntoView({ block: "nearest", behavior: "smooth" }); } }, 1600);
+}
+let ticked = 0;
+function report(now) {
+  const box = $("log"), follow = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  for (const e of news()) {
+    const { level, text } = format(spoken, e), row = document.createElement("div");
+    row.className = level; row.textContent = text; box.append(row);
+    if (box.childElementCount > 200) box.firstChild.remove();
+    if (follow) box.scrollTop = box.scrollHeight;
+  }
+  if (now - ticked < 100) return;
+  ticked = now;
+  const { robot: r, est, lost, fix } = world, off = lost || r.held, yaw = Math.round((-Math.atan2(Math.sin(r.th), Math.cos(r.th)) * 180) / Math.PI) || 0;
+  const values = [off ? L.unknown : `x ${est.x.toFixed(2)}  y ${(ROWS - est.y).toFixed(2)}  ${place(spoken, map, est)}`, `${yaw}°`, `${(r.held || world.arrived ? 0 : r.v).toFixed(1)} ${L.per}`,
+    off ? L.unknown : `${Math.hypot(est.x - r.x, est.y - r.y).toFixed(2)} ${L.cell}`, L.fix[+(fix > 0)]];
+  $("odom").replaceChildren(...values.map((v, i) => {
+    const item = document.createElement("span"), name = document.createElement("b");
+    name.textContent = L.odom[i]; item.append(name, v);
+    return item;
+  }));
+}
+let prev = performance.now(), acc = 0;
+function frame(now) {
+  acc = Math.min(0.1, acc + (now - prev) / 1000); prev = now;
+  while (acc >= 1 / 60) { world.step(1 / 60); acc -= 1 / 60; }
+  draw();
+  const s = say(spoken, status(world));
+  if (s !== shown && (now - since > 900 || world.arrived || world.robot.held)) { $("say").textContent = shown = s; since = now; }
+  $("time").textContent = `${L.time} ${world.time.toFixed(1)} s`;
+  report(now);
+  if (world.arrived && !ended) finish();
+  requestAnimationFrame(frame);
+}
+globalThis.demo = { get world() { return world; } };
+function legend() {
+  const t = THEME[dark.matches ? "dark" : "light"];
+  $("key").replaceChildren(...L.key.map((name, i) => {
+    const li = document.createElement("li"), mark = document.createElement("i");
+    mark.style.color = [t.laser[0], t.ray, t.local, t.ghost][i]; if (i % 3 === 0) mark.className = "dots";
+    li.append(mark, name);
+    return li;
+  }));
+}
+dark.addEventListener("change", legend);
+legend(); resize(); start(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

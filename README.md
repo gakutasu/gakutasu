@@ -1,19 +1,14 @@
-### Hi there 👋
+# Gakuto Okamoto
 
-[![hogehoge's github stats](https://github-readme-stats.vercel.app/api?username=gakutasu&hide=contribs&count_private=true&show_icons=true&theme=tokyonight)](https://github.com/gakutasu/)
-[![Top used Langs](https://github-readme-stats.vercel.app/api/top-langs/?username=gakutasu&layout=compact&theme=tokyonight)](https://github.com/gakutasu/)
+I build robots, mostly with ROS 2 and C++. I live with two cats, Vega and Popo.<br>
+ロボット開発をしています。猫を飼っています。ベガとポポです。
 
-<!--
-**gakutasu/gakutasu** is a ✨ _special_ ✨ repository because its `README.md` (this file) appears on your GitHub profile.
+<a href="https://gakutasu.github.io/gakutasu/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://gakutasu.github.io/gakutasu/run-dark.svg">
+    <img src="https://gakutasu.github.io/gakutasu/run-light.svg" alt="A robot crosses my contribution graph toward today while two cats get in its way" width="100%">
+  </picture>
+</a>
 
-Here are some ideas to get you started:
-
-- 🔭 I’m currently working on ...
-- 🌱 I’m currently learning ...
-- 👯 I’m looking to collaborate on ...
-- 🤔 I’m looking for help with ...
-- 💬 Ask me about ...
-- 📫 How to reach me: ...
-- 😄 Pronouns: ...
-- ⚡ Fun fact: ...
--->
+To a robot, busy days are obstacles. Every day it finds a way to today, and the cats sit on it.
+**[Lend it a hand →](https://gakutasu.github.io/gakutasu/)**
