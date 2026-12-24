@@ -1,6 +1,6 @@
 # Gakuto Okamoto
 
-I build robots, mostly with ROS 2 and C++. I live with two cats, Vega and Popo.<br>
+I build robots with ROS 2. I live with two cats, Vega and Popo.<br>
 ロボット開発をしています。猫を飼っています。ベガとポポです。
 
 <a href="https://gakutasu.github.io/gakutasu/">
