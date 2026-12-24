@@ -433,9 +433,13 @@ export class World {
     if (!cat || this.rand() > dt * 1.5) return;
     const spots = map.free.map(center).filter((p) => { const d = Math.hypot(p.x - r.x, p.y - r.y); return d > 9 && d < 18 && Math.hypot(g.x - p.x, g.y - p.y) > 6; });
     if (!spots.length) return;
+    // Weekends and quiet months are an easy way home, so the cats prefer the weekdays with the most work around them
+    const weekdays = spots.filter((p) => p.y > 1 && p.y < ROWS - 1);
+    const walls = (p) => [-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => solid(map, Math.floor(p.x) + i, Math.floor(p.y) + j))).filter(Boolean).length;
+    const drops = weekdays.length ? weekdays.map((p) => [walls(p), p]).sort((a, b) => b[0] - a[0]).slice(0, Math.ceil(weekdays.length / 3)).map(([, p]) => p) : spots;
     this.mischief = false;
     this.thief = cat;
-    cat.goal = spots[Math.floor(this.rand() * spots.length)];
+    cat.goal = drops[Math.floor(this.rand() * drops.length)];
     cat.state = "walk";
     r.held = true;
   }

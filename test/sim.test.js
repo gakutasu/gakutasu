@@ -200,6 +200,23 @@ test("a robot carried off by a cat finds its way back, and the log tells the sto
   assert.ok(taken > 0);
 });
 
+test("cats drop the robot on a weekday, or on a weekend when every weekday is busy", () => {
+  const weeks = year(0.35, 5), packed = weeks.map((w) => ({ contributionDays: w.contributionDays.map((d) => (d.weekday % 6 ? { ...d, contributionLevel: "FIRST_QUARTILE" } : d)) }));
+  for (const [data, weekday] of [[weeks, true], [packed, false]]) {
+    let drops = 0;
+    for (let seed = 1; seed <= 8; seed++) {
+      const w = new World(makeMap(data), seed);
+      w.mischief = true;
+      while (!w.thief && !w.arrived && w.time < 60) w.step(1 / 60);
+      if (!w.thief) continue;
+      drops++;
+      const { y } = w.thief.goal;
+      assert.equal(y > 1 && y < ROWS - 1, weekday, `seed ${seed}`);
+    }
+    assert.ok(drops > 0);
+  }
+});
+
 test("the user can take the robot back from a cat", () => {
   const w = new World(makeMap(year(0.35, 5)), 1);
   w.mischief = true;
