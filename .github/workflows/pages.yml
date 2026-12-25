@@ -1,7 +1,8 @@
 name: Pages
 on:
   schedule:
-    - cron: "3 15,21,3,9 * * *" # 00:03 JST, when the date changes, then every six hours
+    # Runs often start hours late, so the night gets one every hour to catch the date change (JST 0-6, 12, 18)
+    - cron: "3 15-21,3,9 * * *"
   workflow_dispatch:
   push:
     branches: [main]
