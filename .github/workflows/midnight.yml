@@ -1,0 +1,29 @@
+name: Midnight
+# yamllint disable-line rule:line-length
+# GitHub starts scheduled runs of small repositories hours late, so a run that starts in the evening waits for the date change
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/midnight.yml]
+permissions: { }
+concurrency: midnight
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      actions: write
+    steps:
+      - name: Wait for midnight in Japan, then redraw
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          left=$(($(TZ=Asia/Tokyo date -d "tomorrow 00:00" +%s) - $(date +%s)))
+          echo "$((left / 60)) minutes to midnight"
+          # A job can run for six hours at most
+          if ((left > 345 * 60)); then exit 0; fi
+          sleep $((left + 30))
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
